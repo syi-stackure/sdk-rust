@@ -336,7 +336,8 @@ pub(crate) struct DevSignIn {
 }
 
 /// Validate an explicit session `token` for the browser that sent `parts`,
-/// returning the session and the `events_waiting` count.
+/// returning the session, the `events_waiting` count and whether the call
+/// renewed the session.
 ///
 /// With `dev`, the call is made even without a well-formed token, so the
 /// sign-in URL returns to `dev.url`.
@@ -358,6 +359,7 @@ pub async fn validate_token(
                 ..Session::default()
             },
             events_waiting: 0,
+            renewed: false,
         });
     }
 
@@ -387,6 +389,8 @@ pub(crate) struct Validated {
     pub(crate) session: Session,
     #[serde(default)]
     pub(crate) events_waiting: u64,
+    #[serde(default)]
+    pub(crate) renewed: bool,
 }
 
 /// Swap a one-time localhost sign-in `code` and its `verifier` for a session
