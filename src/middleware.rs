@@ -18,8 +18,8 @@ use crate::client::{
 };
 use crate::config::{
     CODE_COOKIE, CODE_MAX_AGE, CODE_PARAM, HOME_PAGE, MAX_HANDOFF_BODY, SESSION_COOKIE,
-    SESSION_MAX_AGE, SIGN_IN_PAGE, SIGN_OUT_PAGE, TOKEN_PARAM, VERIFIER_BYTES, VERIFIER_COOKIE,
-    VERIFIER_MAX_AGE, base_url, origin,
+    SESSION_COOKIE_MAX_AGE, SIGN_IN_PAGE, SIGN_OUT_PAGE, TOKEN_PARAM, VERIFIER_BYTES,
+    VERIFIER_COOKIE, VERIFIER_MAX_AGE, base_url, origin,
 };
 use crate::errors::StackureError;
 use crate::events::note_events;
@@ -42,36 +42,49 @@ use crate::validation::is_loopback_host;
 /// # }
 /// ```
 pub async fn verify(parts: &Parts) -> VerifyResult {
-    check(parts, None).await
+    check(parts, None).await.0
 }
 
-async fn check(parts: &Parts, dev: Option<&DevSignIn>) -> VerifyResult {
-    let session = match validate(&cookie(parts, SESSION_COOKIE), parts, dev).await {
-        Ok(session) => session,
+async fn check(parts: &Parts, dev: Option<&DevSignIn>) -> (VerifyResult, Option<String>) {
+    let token = cookie(parts, SESSION_COOKIE);
+    let (session, renewed) = match validate(&token, parts, dev).await {
+        Ok(out) => out,
         Err(e) => {
-            return VerifyResult {
-                error: Some(verify_failed(e)),
-                ..VerifyResult::default()
-            };
+            let error = Some(verify_failed(e));
+            return (
+                VerifyResult {
+                    error,
+                    ..VerifyResult::default()
+                },
+                None,
+            );
         }
     };
 
     let Some(user) = session.user.filter(|_| session.authenticated) else {
-        return VerifyResult {
-            error: Some(VerifyError {
-                code: 401,
-                message: "Valid authentication required".into(),
-                sign_in_url: session.sign_in_url,
-            }),
-            ..VerifyResult::default()
-        };
+        let error = Some(VerifyError {
+            code: 401,
+            message: "Valid authentication required".into(),
+            sign_in_url: session.sign_in_url,
+        });
+        return (
+            VerifyResult {
+                error,
+                ..VerifyResult::default()
+            },
+            None,
+        );
     };
 
-    VerifyResult {
+    let result = VerifyResult {
         authenticated: true,
         user: Some(user),
         error: None,
-    }
+    };
+    (
+        result,
+        renewed.then(|| session_cookie(&token, is_https(parts))),
+    )
 }
 
 /// Validate the request's session against Stackure.
@@ -85,17 +98,19 @@ async fn check(parts: &Parts, dev: Option<&DevSignIn>) -> VerifyResult {
 ///
 /// Returns [`StackureError`] on invalid input, or any transport or API failure.
 pub async fn validate_session(parts: &Parts) -> Result<Session, StackureError> {
-    validate(&cookie(parts, SESSION_COOKIE), parts, None).await
+    Ok(validate(&cookie(parts, SESSION_COOKIE), parts, None)
+        .await?
+        .0)
 }
 
 async fn validate(
     token: &str,
     parts: &Parts,
     dev: Option<&DevSignIn>,
-) -> Result<Session, StackureError> {
+) -> Result<(Session, bool), StackureError> {
     let out = validate_token(token, parts, dev).await?;
     note_events(out.events_waiting);
-    Ok(out.session)
+    Ok((out.session, out.renewed))
 }
 
 fn verify_failed(e: impl std::fmt::Display) -> VerifyError {
@@ -146,6 +161,19 @@ fn cookie_header(name: &str, value: &str, secure: bool, max_age: Option<i32>) ->
         let _ = write!(parts, "; Max-Age={age}");
     }
     parts
+}
+
+fn session_cookie(token: &str, secure: bool) -> String {
+    cookie_header(SESSION_COOKIE, token, secure, Some(SESSION_COOKIE_MAX_AGE))
+}
+
+fn renew<B>(mut response: Response<B>, cookie: Option<String>) -> Response<B> {
+    if let Some(Ok(value)) = cookie.map(|c| c.parse()) {
+        response
+            .headers_mut()
+            .append(http::header::SET_COOKIE, value);
+    }
+    response
 }
 
 fn self_url(parts: &Parts) -> &str {
@@ -241,10 +269,7 @@ async fn local_sign_in<B: From<Bytes>>(parts: &Parts, posted: &str) -> Option<Re
         Ok(token) => response
             .status(StatusCode::SEE_OTHER)
             .header("location", self_url(parts))
-            .header(
-                "set-cookie",
-                cookie_header(SESSION_COOKIE, &token, secure, Some(SESSION_MAX_AGE)),
-            )
+            .header("set-cookie", session_cookie(&token, secure))
             .body(B::from(Bytes::new())),
         Err(e) => {
             eprintln!("stackure: localhost sign-in failed: {e}");
@@ -585,9 +610,8 @@ where
 
             if !token.is_empty() {
                 match validate(&token, &parts, None).await {
-                    Ok(s) if s.authenticated => {
-                        let session =
-                            cookie_header(SESSION_COOKIE, &token, secure, Some(SESSION_MAX_AGE));
+                    Ok((s, _)) if s.authenticated => {
+                        let session = session_cookie(&token, secure);
                         return Ok(see_other(&parts, session));
                     }
                     Ok(_) => {}
@@ -603,7 +627,7 @@ where
 
             let verifier = if local { verifier() } else { None };
             let dev = verifier.as_deref().map(|v| dev_sign_in(&parts, v));
-            let result = check(&parts, dev.as_ref()).await;
+            let (result, renewal) = check(&parts, dev.as_ref()).await;
 
             if let Some(error) = result.error.filter(|_| !result.authenticated) {
                 if error.code == 401 && accepts_html(&parts) && !error.sign_in_url.is_empty() {
@@ -631,7 +655,8 @@ where
             if let Some(user) = result.user {
                 parts.extensions.insert(user);
             }
-            inner.call(Request::from_parts(parts, body)).await
+            let response = inner.call(Request::from_parts(parts, body)).await?;
+            Ok(renew(response, renewal))
         })
     }
 }

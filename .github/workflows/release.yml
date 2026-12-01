@@ -36,6 +36,7 @@ jobs:
           sed -i -E "s/^version = \"[^\"]*\"/version = \"${{ steps.v.outputs.version }}\"/" Cargo.toml
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
+      - run: cargo test
       - name: Package
         run: cargo package --allow-dirty
       - name: Attest provenance
