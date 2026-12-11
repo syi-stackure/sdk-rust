@@ -1,6 +1,5 @@
 # Stackure Rust SDK
 
-[![Check build](https://github.com/syi-stackure/sdk-rust/actions/workflows/check-build.yml/badge.svg)](https://github.com/syi-stackure/sdk-rust/actions/workflows/check-build.yml)
 [![crates.io](https://img.shields.io/crates/v/stackure.svg)](https://crates.io/crates/stackure)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
