@@ -5,12 +5,7 @@ cd "$(dirname "$0")/.."
 git fetch -q --tags origin main
 [ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "release needs a clean checkout of origin/main" >&2; exit 1; }
 version=1.$(date -u +%Y%m%d).$(git tag -l 'v1.*' | awk -F. '$3>n{n=$3}END{print n+1}')
-export RUSTFLAGS=-Dwarnings
-cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo check --all-features
-cargo build --release
-cargo test
+script/check
 trap 'git checkout -- Cargo.toml' EXIT
 sed -i -E "s/^version = \"[^\"]*\"/version = \"$version\"/" Cargo.toml
 cargo publish --allow-dirty
