@@ -2,12 +2,19 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${CARGO_REGISTRY_TOKEN:?CARGO_REGISTRY_TOKEN is not set}"
+: "${STACKURE_RELEASE_KEY:?STACKURE_RELEASE_KEY is not set}"
 git fetch -q --tags origin main
 [ -z "$(git status --porcelain)" ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "release needs a clean checkout of origin/main" >&2; exit 1; }
 version=1.$(date -u +%Y%m%d).$(git tag -l 'v1.*' | awk -F. '$3>n{n=$3}END{print n+1}')
 script/check
-trap 'git checkout -- Cargo.toml' EXIT
+key=$(mktemp)
+trap 'git checkout -- Cargo.toml; rm -f "$key"' EXIT
+printf '%s\n' "$STACKURE_RELEASE_KEY" > "$key"
+[ "$(ssh-keygen -y -f "$key" | cut -d' ' -f1,2)" = "$(curl -sSf https://stackure.com/release-key.pub | cut -d' ' -f1,2)" ] || { echo "STACKURE_RELEASE_KEY is not the key at https://stackure.com/release-key.pub" >&2; exit 1; }
 sed -i -E "s/^version = \"[^\"]*\"/version = \"$version\"/" Cargo.toml
+cargo package --allow-dirty --no-verify
+crate=stackure-$version.crate
+git -c gpg.format=ssh -c gpg.ssh.program=ssh-keygen -c user.signingkey="$key" tag -s "v$version" -m "stackure $version" -m "$(cd target/package && sha256sum "$crate")"
 cargo publish --allow-dirty
-git tag "v$version"
+[ "$(curl -sSfL --retry 10 --retry-all-errors "https://static.crates.io/crates/stackure/$crate" | sha256sum | cut -d' ' -f1)" = "$(sha256sum "target/package/$crate" | cut -d' ' -f1)" ] || { echo "crates.io serves a $crate other than the one signed in v$version" >&2; exit 1; }
 git push origin "v$version"
