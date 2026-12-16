@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use tower::ServiceExt;
 
 const TOKEN: &str = "11111111-1111-4111-8111-111111111111";
-const USER: &str = r#"{"user_id":"u","account_id":"a","user_email":"a@b.co","user_first_name":"A","user_last_name":"B"}"#;
+const USER: &str = r#"{"user_id":"u","account_id":"a","user_email":"user@example.com","user_first_name":"A","user_last_name":"B"}"#;
 
 static RESPONSE: Mutex<String> = Mutex::new(String::new());
 

@@ -29,7 +29,7 @@ fn client() -> Result<&'static HttpsClient, StackureError> {
     CLIENT
         .get_or_init(|| {
             let https = hyper_rustls::HttpsConnectorBuilder::new()
-                .with_native_roots()
+                .with_provider_and_native_roots(rustls::crypto::aws_lc_rs::default_provider())
                 .map_err(|e| format!("no native root certificates found: {e}"))?
                 .https_or_http()
                 .enable_http1()

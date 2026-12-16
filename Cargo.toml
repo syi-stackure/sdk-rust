@@ -32,7 +32,8 @@ axum = ["dep:axum"]
 axum = { version = "0.8", optional = true, default-features = false, features = ["tokio", "original-uri"] }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "tokio", "http1"] }
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "aws-lc-rs", "native-tokio", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 http-body = "1"
 http-body-util = "0.1"
 http = "1"

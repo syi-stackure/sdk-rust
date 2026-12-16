@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+grep -rnoIE --exclude-dir={.git,node_modules,target,dist} '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' . | grep -vE ':(user@example\.com|[A-Za-z0-9._%+-]+@(mailinator|stackure|getstackure)\.com)$' && exit 1
 export RUSTFLAGS=-Dwarnings
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
