@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const TOKEN: &str = "11111111-1111-4111-8111-111111111111";
-const SESSION: &str = r#"{"authenticated":false}"#;
+const SESSION: &str = r#"{"authenticated":false,"message":"sent"}"#;
 
 type Answer = fn(connection: usize, request: usize) -> &'static str;
 
@@ -56,6 +56,32 @@ async fn check_session() -> Result<(), String> {
     result.map(|_| ()).map_err(|e| e.code().to_owned())
 }
 
+async fn send_link() -> Result<(), &'static str> {
+    let sent = stackure::send_magic_link("user@example.com").await;
+    sent.map(|_| ()).map_err(|e| e.code())
+}
+
+async fn silence_pooled_connections() {
+    set_answer(|_, _| SESSION);
+    let (a, b, c) = tokio::join!(check_session(), check_session(), check_session());
+    assert_eq!((a, b, c), (Ok(()), Ok(()), Ok(())));
+    WARMED.store(CONNECTIONS.load(Ordering::SeqCst), Ordering::SeqCst);
+    set_answer(|connection, _| {
+        if connection > WARMED.load(Ordering::SeqCst) {
+            SESSION
+        } else {
+            ""
+        }
+    });
+}
+
+async fn next_calls_are_answered_at_once() {
+    let start = Instant::now();
+    assert_eq!(check_session().await, Ok(()));
+    assert_eq!(send_link().await, Ok(()));
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
 #[test]
 fn hung_first_try_is_answered_by_the_second() {
     let port = serve();
@@ -77,29 +103,22 @@ fn hung_first_try_is_answered_by_the_second() {
         assert_eq!(check_session().await, Ok(()));
         assert_eq!(REQUESTS.load(Ordering::SeqCst), 2);
 
-        set_answer(|_, _| SESSION);
-        let (a, b, c) = tokio::join!(check_session(), check_session(), check_session());
-        assert_eq!((a, b, c), (Ok(()), Ok(()), Ok(())));
-        WARMED.store(CONNECTIONS.load(Ordering::SeqCst), Ordering::SeqCst);
-        set_answer(|connection, _| {
-            if connection > WARMED.load(Ordering::SeqCst) {
-                SESSION
-            } else {
-                ""
-            }
-        });
-        for _ in 0..3 {
-            assert_eq!(check_session().await, Ok(()));
-        }
-        assert!(REQUESTS.load(Ordering::SeqCst) > 3);
+        silence_pooled_connections().await;
+        assert_eq!(check_session().await, Ok(()));
+        assert_eq!(REQUESTS.load(Ordering::SeqCst), 2);
+        next_calls_are_answered_at_once().await;
+
+        silence_pooled_connections().await;
+        assert_eq!(send_link().await, Err("timeout"));
+        assert_eq!(REQUESTS.load(Ordering::SeqCst), 1);
+        next_calls_are_answered_at_once().await;
 
         set_answer(|_, _| "");
         assert_eq!(check_session().await, Err("timeout".into()));
         assert_eq!(REQUESTS.load(Ordering::SeqCst), 2);
 
         set_answer(|_, _| "");
-        let sent = stackure::send_magic_link("user@example.com").await;
-        assert_eq!(sent.map_err(|e| e.code()).err(), Some("timeout"));
+        assert_eq!(send_link().await, Err("timeout"));
         assert_eq!(REQUESTS.load(Ordering::SeqCst), 1);
     });
 }

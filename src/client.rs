@@ -1,6 +1,6 @@
 //! HTTP layer for the Stackure SDK, built directly on hyper.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use bytes::Bytes;
 use http::request::Parts;
@@ -24,14 +24,19 @@ use crate::validation::{is_uuid, validate_email};
 
 type HttpsClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
-struct Clients {
-    pooled: HttpsClient,
-    new_connection: HttpsClient,
+struct SharedClient {
+    https: HttpsConnector<HttpConnector>,
+    client: HttpsClient,
+    generation: u64,
 }
 
-fn clients() -> Result<&'static Clients, StackureError> {
-    static CLIENTS: OnceLock<Result<Clients, String>> = OnceLock::new();
-    CLIENTS
+fn new_client(https: &HttpsConnector<HttpConnector>) -> HttpsClient {
+    Client::builder(TokioExecutor::new()).build(https.clone())
+}
+
+fn shared_client() -> Result<MutexGuard<'static, SharedClient>, StackureError> {
+    static CLIENT: OnceLock<Result<Mutex<SharedClient>, String>> = OnceLock::new();
+    CLIENT
         .get_or_init(|| {
             let https = hyper_rustls::HttpsConnectorBuilder::new()
                 .with_provider_and_native_roots(rustls::crypto::aws_lc_rs::default_provider())
@@ -39,15 +44,29 @@ fn clients() -> Result<&'static Clients, StackureError> {
                 .https_or_http()
                 .enable_http1()
                 .build();
-            Ok(Clients {
-                pooled: Client::builder(TokioExecutor::new()).build(https.clone()),
-                new_connection: Client::builder(TokioExecutor::new())
-                    .pool_max_idle_per_host(0)
-                    .build(https),
-            })
+            Ok(Mutex::new(SharedClient {
+                client: new_client(&https),
+                https,
+                generation: 0,
+            }))
         })
         .as_ref()
+        .map(|c| c.lock().unwrap_or_else(PoisonError::into_inner))
         .map_err(|e| StackureError::Network(e.clone()))
+}
+
+fn current_client() -> Result<(HttpsClient, u64), StackureError> {
+    let shared = shared_client()?;
+    Ok((shared.client.clone(), shared.generation))
+}
+
+fn renew_client(generation: u64) -> Result<(HttpsClient, u64), StackureError> {
+    let mut shared = shared_client()?;
+    if shared.generation == generation {
+        shared.client = new_client(&shared.https);
+        shared.generation += 1;
+    }
+    Ok((shared.client.clone(), shared.generation))
 }
 
 #[derive(Default)]
@@ -136,8 +155,7 @@ async fn send(
     } else {
         app_secret().unwrap_or_default()
     };
-    let clients = clients()?;
-    let mut client = &clients.pooled;
+    let (mut client, mut generation) = current_client()?;
     let url = match &o.query {
         Some(q) => format!("{base}{path}?{q}"),
         None => format!("{base}{path}"),
@@ -153,11 +171,13 @@ async fn send(
             deadline
         };
         let res =
-            tokio::time::timeout_at(try_deadline, send_once(client, method, &url, o, secret)).await;
+            tokio::time::timeout_at(try_deadline, send_once(&client, method, &url, o, secret))
+                .await;
         let retry = has_retry
             && deadline.saturating_duration_since(tokio::time::Instant::now()) > RETRY_DELAY;
         match res {
             Err(_) if !has_retry => {
+                renew_client(generation)?;
                 return Err(StackureError::Timeout(format!(
                     "request timed out after {}s",
                     REQUEST_TIMEOUT.as_secs()
@@ -171,7 +191,7 @@ async fn send(
             Ok(_) => tokio::time::sleep(RETRY_DELAY).await,
         }
         attempt += 1;
-        client = &clients.new_connection;
+        (client, generation) = renew_client(generation)?;
     }
 }
 
