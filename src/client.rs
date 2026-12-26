@@ -24,9 +24,14 @@ use crate::validation::{is_uuid, validate_email};
 
 type HttpsClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
-fn client() -> Result<&'static HttpsClient, StackureError> {
-    static CLIENT: OnceLock<Result<HttpsClient, String>> = OnceLock::new();
-    CLIENT
+struct Clients {
+    pooled: HttpsClient,
+    new_connection: HttpsClient,
+}
+
+fn clients() -> Result<&'static Clients, StackureError> {
+    static CLIENTS: OnceLock<Result<Clients, String>> = OnceLock::new();
+    CLIENTS
         .get_or_init(|| {
             let https = hyper_rustls::HttpsConnectorBuilder::new()
                 .with_provider_and_native_roots(rustls::crypto::aws_lc_rs::default_provider())
@@ -34,7 +39,12 @@ fn client() -> Result<&'static HttpsClient, StackureError> {
                 .https_or_http()
                 .enable_http1()
                 .build();
-            Ok(Client::builder(TokioExecutor::new()).build(https))
+            Ok(Clients {
+                pooled: Client::builder(TokioExecutor::new()).build(https.clone()),
+                new_connection: Client::builder(TokioExecutor::new())
+                    .pool_max_idle_per_host(0)
+                    .build(https),
+            })
         })
         .as_ref()
         .map_err(|e| StackureError::Network(e.clone()))
@@ -126,7 +136,8 @@ async fn send(
     } else {
         app_secret().unwrap_or_default()
     };
-    let client = client()?;
+    let clients = clients()?;
+    let mut client = &clients.pooled;
     let url = match &o.query {
         Some(q) => format!("{base}{path}?{q}"),
         None => format!("{base}{path}"),
@@ -134,26 +145,33 @@ async fn send(
 
     let mut attempt = 0;
     loop {
-        let res = tokio::time::timeout_at(deadline, send_once(client, method, &url, o, secret))
-            .await
-            .map_err(|_| {
-                StackureError::Timeout(format!(
-                    "request timed out after {}s",
-                    REQUEST_TIMEOUT.as_secs()
-                ))
-            })?;
-        let retry = *method == Method::GET
-            && attempt < MAX_RETRIES
+        let has_retry = *method == Method::GET && attempt < MAX_RETRIES;
+        let now = tokio::time::Instant::now();
+        let try_deadline = if has_retry {
+            now + deadline.saturating_duration_since(now) / (MAX_RETRIES - attempt + 1)
+        } else {
+            deadline
+        };
+        let res =
+            tokio::time::timeout_at(try_deadline, send_once(client, method, &url, o, secret)).await;
+        let retry = has_retry
             && deadline.saturating_duration_since(tokio::time::Instant::now()) > RETRY_DELAY;
         match res {
-            Ok((status, headers, bytes)) if status < 500 || !retry => {
+            Err(_) if !has_retry => {
+                return Err(StackureError::Timeout(format!(
+                    "request timed out after {}s",
+                    REQUEST_TIMEOUT.as_secs()
+                )));
+            }
+            Err(_) => {}
+            Ok(Ok((status, headers, bytes))) if status < 500 || !retry => {
                 return check_status(status, &bytes).map(|()| (headers, bytes));
             }
-            Err(e) if !retry => return Err(e),
-            _ => {}
+            Ok(Err(e)) if !retry => return Err(e),
+            Ok(_) => tokio::time::sleep(RETRY_DELAY).await,
         }
         attempt += 1;
-        tokio::time::sleep(RETRY_DELAY).await;
+        client = &clients.new_connection;
     }
 }
 

@@ -206,13 +206,15 @@
 //! admins and the owner can always open it, so they can test sign-in first.
 //!
 //! Every SDK call has one 2-second wall-clock deadline covering connect,
-//! headers, body and any retry. Only reads are retried: a session check or
-//! directory call is tried once more, after 500 ms, on a 5xx response or a
-//! connection failure, and only if more than 500 ms of the deadline remain.
-//! Calls that change something are never retried: sending a magic link, the
-//! localhost sign-in code swap, sign-out and the closed organizations check. A
-//! timeout, including while reading the body, surfaces as
-//! [`StackureError::Timeout`] and is never retried.
+//! headers, body and any retry. Only reads are retried, once and on a new
+//! connection: a session check or directory call with no full answer in half
+//! of that time is tried again at once for the time left, and one that gets a
+//! 5xx response or a connection failure is tried again after 500 ms, if more
+//! than 500 ms of the deadline remain. Calls that change something are never
+//! retried: sending a magic link, the localhost sign-in code swap, sign-out
+//! and the closed organizations check. A call still unanswered at the
+//! deadline, even while reading the body, surfaces as
+//! [`StackureError::Timeout`].
 //!
 //! # Errors
 //!

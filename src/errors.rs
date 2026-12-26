@@ -17,7 +17,7 @@ pub enum StackureError {
     Auth(String),
     /// The API returned 403 Forbidden.
     Forbidden(String),
-    /// The call exceeded its 2-second deadline; never retried.
+    /// The call exceeded its 2-second deadline, any retry included.
     Timeout(String),
     /// Any other transport or API failure.
     Network(String),
