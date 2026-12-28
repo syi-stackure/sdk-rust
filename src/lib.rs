@@ -10,7 +10,7 @@
 //!
 //! ```no_run
 //! # use axum::{Router, routing::get};
-//! # let app: Router = Router::new().route("/admin", get(|| async {}));
+//! # let app: Router = Router::new().route("/", get(|| async {}));
 //! let app = app.layer(stackure::auth());
 //! ```
 //!
@@ -67,10 +67,13 @@
 //! by the validate endpoint for your app ID and never by Stackure itself.
 //!
 //! The [`auth`] layer consumes it automatically: it validates the token, stores
-//! it in a `stackure_session` cookie on your own domain and redirects to the
-//! same URL as a GET.
-//! Invalid tokens are ignored, and handoff bodies over 4 KB are ignored (treated
-//! as no token) and passed to your app untouched.
+//! it in a `stackure_session` cookie on your own domain, named
+//! `__Host-stackure_session` over https, and redirects to the same URL as a GET.
+//! The request counts as https by its URI scheme or `X-Forwarded-Proto`, as tower
+//! says nothing of the connection: an app that ends TLS itself sets that header.
+//! Invalid tokens are ignored. A handoff body whose stated length is over 4 KB is
+//! passed to your app untouched; one that states no length and runs over 4 KB
+//! gets a 413.
 //!
 //! # Session binding
 //!
@@ -221,22 +224,21 @@
 //! Every function except [`verify`] and [`logout`] returns [`StackureError`].
 //! [`logout`] never returns an error: a failed sign-out call still ends in a
 //! redirect. Match on the variant, or call [`StackureError::code`] for the same
-//! lowercase category string the other Stackure SDKs expose as `.code`.
+//! lowercase category string the other Stackure SDKs expose as `.code` and
+//! [`StackureError::status_code`] for the HTTP status.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod client;
 mod config;
+mod errors;
 mod events;
-
-pub mod errors;
-pub mod middleware;
-pub mod types;
-pub mod validation;
+mod middleware;
+mod types;
+mod validation;
 
 pub use client::{directory_teams, directory_users, send_magic_link};
-pub use config::{SESSION_COOKIE, TOKEN_PARAM, base_url};
 pub use errors::StackureError;
 pub use events::on_org_closed;
 pub use middleware::{

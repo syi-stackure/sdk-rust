@@ -56,10 +56,8 @@ fn request_carries_client_address_and_the_environment_first_read() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     set_env(&format!("{base_url}/"), TOKEN, "secret");
-    assert_eq!(stackure::base_url(), base_url);
-    set_env("https://example.com", "changed", "changed");
-
     let head = sent(&listener, Some("203.0.113.7, 10.0.0.1"));
+    set_env("https://example.com", "changed", "changed");
     assert!(
         head.starts_with(&format!(
             "GET /api/public/auth/session/validate?app_id={TOKEN} "

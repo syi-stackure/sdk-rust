@@ -19,7 +19,7 @@ async fn cookies(response: &str) -> Vec<String> {
         .uri("/")
         .header("host", "app.example.com")
         .header("x-forwarded-proto", "https")
-        .header("cookie", format!("stackure_session={TOKEN}"))
+        .header("cookie", format!("__Host-stackure_session={TOKEN}"))
         .body(Body::empty())
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
@@ -59,7 +59,7 @@ fn session_cookie_is_set_again_only_when_renewed() {
     assert_eq!(
         runtime.block_on(cookies(r#","renewed":true"#)),
         [format!(
-            "stackure_session={TOKEN}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=34560000"
+            "__Host-stackure_session={TOKEN}; Path=/; HttpOnly; SameSite=Lax; Secure; Max-Age=34560000"
         )]
     );
     assert_eq!(runtime.block_on(cookies("")), Vec::<String>::new());

@@ -13,10 +13,8 @@ pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(500);
 pub(crate) const MAX_EVENTS: u32 = 100;
 pub(crate) const MAX_HANDOFF_BODY: usize = 4096;
 
-/// Name of the session cookie the SDK reads and writes.
-pub const SESSION_COOKIE: &str = "stackure_session";
-/// Name of the sign-in handoff parameter Stackure sends back.
-pub const TOKEN_PARAM: &str = "session_token";
+pub(crate) const SESSION_COOKIE: &str = "stackure_session";
+pub(crate) const TOKEN_PARAM: &str = "session_token";
 pub(crate) const PLATFORM_COOKIE: &str = "session";
 pub(crate) const CODE_COOKIE: &str = "stackure_code";
 pub(crate) const VERIFIER_COOKIE: &str = "stackure_verifier";
@@ -113,8 +111,7 @@ fn loaded() -> &'static Env {
 /// The `STACKURE_BASE_URL` the SDK read on first use, without its trailing
 /// `/`. Empty when unset, when it isn't an `https` URL (`http` is accepted
 /// only on `localhost` or `127.0.0.1`) or when it has a query or fragment.
-#[must_use]
-pub fn base_url() -> String {
+pub(crate) fn base_url() -> String {
     loaded().base_url.as_deref().unwrap_or_default().to_string()
 }
 

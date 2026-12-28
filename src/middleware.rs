@@ -8,14 +8,14 @@ use bytes::Bytes;
 use http::request::Parts;
 use http::{HeaderValue, Request, Response, StatusCode};
 use http_body::Body;
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Limited};
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use tower::{Layer, Service};
 
 use crate::client::{
-    DevSignIn, cookie, exchange_code, form_value, percent_decode, percent_encode, sign_out,
-    validate_mcp, validate_token,
+    DevSignIn, cookie, cookie_name, exchange_code, form_value, is_https, percent_decode,
+    percent_encode, sign_out, validate_mcp, validate_token,
 };
 use crate::config::{
     CODE_COOKIE, CODE_MAX_AGE, CODE_PARAM, HOME_PAGE, MAX_HANDOFF_BODY, MAX_RETURN, RETURN_COOKIE,
@@ -82,10 +82,7 @@ async fn check(parts: &Parts, dev: Option<&DevSignIn>) -> (VerifyResult, Option<
         user: Some(user),
         error: None,
     };
-    (
-        result,
-        renewed.then(|| session_cookie(&token, is_https(parts))),
-    )
+    (result, renewed.then(|| session_cookie(parts, &token)))
 }
 
 /// Validate the request's session against Stackure.
@@ -130,15 +127,6 @@ pub fn user_from_request(parts: &Parts) -> Option<&User> {
     parts.extensions.get::<User>()
 }
 
-fn is_https(parts: &Parts) -> bool {
-    parts.uri.scheme_str() == Some("https")
-        || parts
-            .headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.eq_ignore_ascii_case("https"))
-}
-
 fn host(parts: &Parts) -> &str {
     parts
         .headers
@@ -152,20 +140,14 @@ fn is_loopback(parts: &Parts) -> bool {
     is_loopback_host(host(parts))
 }
 
-fn cookie_header(name: &str, value: &str, secure: bool, max_age: Option<i32>) -> String {
-    let mut parts = format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax");
-    if secure {
-        parts.push_str("; Secure");
-    }
-    if let Some(age) = max_age {
-        use std::fmt::Write as _;
-        let _ = write!(parts, "; Max-Age={age}");
-    }
-    parts
+fn cookie_header(parts: &Parts, name: &str, value: &str, max_age: i32) -> String {
+    let name = cookie_name(parts, name);
+    let secure = if is_https(parts) { "; Secure" } else { "" };
+    format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax{secure}; Max-Age={max_age}")
 }
 
-fn session_cookie(token: &str, secure: bool) -> String {
-    cookie_header(SESSION_COOKIE, token, secure, Some(SESSION_COOKIE_MAX_AGE))
+fn session_cookie(parts: &Parts, token: &str) -> String {
+    cookie_header(parts, SESSION_COOKIE, token, SESSION_COOKIE_MAX_AGE)
 }
 
 fn with_cookies<B>(
@@ -205,16 +187,6 @@ fn is_page_visit(parts: &Parts) -> bool {
             .is_none_or(|v| v == "document")
 }
 
-fn return_cookie(parts: &Parts, value: &str, max_age: i32) -> String {
-    let secure = is_https(parts);
-    cookie_header(&return_cookie_name(parts), value, secure, Some(max_age))
-}
-
-fn return_cookie_name(parts: &Parts) -> String {
-    let prefix = if is_https(parts) { "__Host-" } else { "" };
-    format!("{prefix}{RETURN_COOKIE}")
-}
-
 fn return_path(url: &str) -> Option<String> {
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
     let token = format!("{TOKEN_PARAM}=");
@@ -238,19 +210,19 @@ fn return_path(url: &str) -> Option<String> {
 
 fn keep_return(parts: &Parts) -> String {
     match return_path(self_url(parts)) {
-        Some(to) => return_cookie(parts, &percent_encode(&to), RETURN_MAX_AGE),
-        None => return_cookie(parts, "", 0),
+        Some(to) => cookie_header(parts, RETURN_COOKIE, &percent_encode(&to), RETURN_MAX_AGE),
+        None => cookie_header(parts, RETURN_COOKIE, "", 0),
     }
 }
 
 fn take_return(parts: &Parts) -> (Option<String>, Option<String>) {
-    let kept = cookie(parts, &return_cookie_name(parts));
+    let kept = cookie(parts, RETURN_COOKIE);
     if kept.is_empty() || !is_page_visit(parts) {
         return (None, None);
     }
     let to = return_path(&percent_decode(&kept))
         .filter(|to| Some(to) != return_path(self_url(parts)).as_ref());
-    (to, Some(return_cookie(parts, "", 0)))
+    (to, Some(cookie_header(parts, RETURN_COOKIE, "", 0)))
 }
 
 /// The `Origin` of a form POST, or `None` for any other request.
@@ -313,13 +285,12 @@ fn redirect<B: From<Bytes>>(
 /// Stash the one-time code Stackure posted to a localhost page, or swap a
 /// stashed one for a session; `None` when there is neither.
 async fn local_sign_in<B: From<Bytes>>(parts: &Parts, posted: &str) -> Option<Response<B>> {
-    let secure = is_https(parts);
     if posted.len() == 64
         && posted
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
-        let stash = cookie_header(CODE_COOKIE, posted, secure, Some(CODE_MAX_AGE));
+        let stash = cookie_header(parts, CODE_COOKIE, posted, CODE_MAX_AGE);
         return Some(redirect(StatusCode::SEE_OTHER, self_url(parts), [stash]));
     }
 
@@ -328,20 +299,14 @@ async fn local_sign_in<B: From<Bytes>>(parts: &Parts, posted: &str) -> Option<Re
         return None;
     }
     let response = Response::builder()
-        .header(
-            "set-cookie",
-            cookie_header(CODE_COOKIE, "", secure, Some(0)),
-        )
-        .header(
-            "set-cookie",
-            cookie_header(VERIFIER_COOKIE, "", secure, Some(0)),
-        );
+        .header("set-cookie", cookie_header(parts, CODE_COOKIE, "", 0))
+        .header("set-cookie", cookie_header(parts, VERIFIER_COOKIE, "", 0));
 
     let response = match exchange_code(&code, &cookie(parts, VERIFIER_COOKIE), parts).await {
         Ok(token) => response
             .status(StatusCode::SEE_OTHER)
             .header("location", self_url(parts))
-            .header("set-cookie", session_cookie(&token, secure))
+            .header("set-cookie", session_cookie(parts, &token))
             .body(B::from(Bytes::new())),
         Err(e) => {
             eprintln!("stackure: localhost sign-in failed: {e}");
@@ -416,11 +381,7 @@ fn mcp_url(parts: &Parts) -> String {
     format!("{scheme}://{host}{path}")
 }
 
-fn mcp_error<B: From<Bytes>>(
-    status: StatusCode,
-    error: &str,
-    challenge: Option<&str>,
-) -> Response<B> {
+fn deny<B: From<Bytes>>(status: StatusCode, error: &str, challenge: Option<&str>) -> Response<B> {
     let mut response = Response::builder()
         .status(status)
         .header("content-type", "application/json");
@@ -507,10 +468,7 @@ pub async fn logout<B: Default>(parts: &Parts) -> Response<B> {
             Ok(()) => path = HOME_PAGE,
             Err(e) => eprintln!("stackure: sign-out error: {e}"),
         }
-        response = response.header(
-            "set-cookie",
-            cookie_header(SESSION_COOKIE, "", is_https(parts), Some(0)),
-        );
+        response = response.header("set-cookie", cookie_header(parts, SESSION_COOKIE, "", 0));
     }
     response
         .header("location", format!("{}{path}", base_url()))
@@ -523,8 +481,9 @@ pub async fn logout<B: Default>(parts: &Parts) -> Response<B> {
 ///
 /// Completes Stackure's sign-in handoff by validating the posted
 /// `session_token` and storing it as a `stackure_session` cookie on your
-/// domain. On success the user is inserted into the request extensions (read
-/// it back with [`user_from_request`]). Browser requests get redirected to
+/// domain, `__Host-stackure_session` over https. On success the user is
+/// inserted into the request extensions (read it back with
+/// [`user_from_request`]). Browser requests get redirected to
 /// sign-in on 401, and to a Stackure page that says sign-in couldn't be
 /// confirmed when the check fails; API requests get JSON.
 ///
@@ -627,16 +586,12 @@ where
                     Ok(session) => session,
                     Err(e) => {
                         eprintln!("stackure: verification error: {e}");
-                        return Ok(mcp_error(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "unavailable",
-                            None,
-                        ));
+                        return Ok(deny(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None));
                     }
                 };
                 note_events(session.events_waiting);
                 let Some(user) = session.user.filter(|_| session.authenticated) else {
-                    return Ok(mcp_error(
+                    return Ok(deny(
                         StatusCode::UNAUTHORIZED,
                         "unauthorized",
                         Some(&session.www_authenticate),
@@ -646,28 +601,24 @@ where
                 return inner.call(Request::from_parts(parts, body)).await;
             }
 
-            let secure = is_https(&parts);
             let local = is_loopback(&parts);
             let from = form_origin(&parts);
             let handoff = from == Some(origin());
             let stash = local && (handoff || from == Some("null"));
 
             let (mut token, mut code) = (String::new(), String::new());
-            let fits = matches!(body.size_hint().upper(), Some(n) if n <= MAX_HANDOFF_BODY as u64);
-            let body = if (handoff || stash) && fits {
-                let bytes = body
-                    .collect()
-                    .await
-                    .map(http_body_util::Collected::to_bytes)
-                    .unwrap_or_default();
-                if bytes.len() <= MAX_HANDOFF_BODY {
-                    let form = String::from_utf8_lossy(&bytes);
-                    if handoff {
-                        token = form_value(&form, TOKEN_PARAM);
-                    }
-                    if stash {
-                        code = form_value(&form, CODE_PARAM);
-                    }
+            let long = body.size_hint().lower() > MAX_HANDOFF_BODY as u64;
+            let body = if (handoff || stash) && !long {
+                let Ok(bytes) = Limited::new(body, MAX_HANDOFF_BODY).collect().await else {
+                    return Ok(deny(StatusCode::PAYLOAD_TOO_LARGE, "too large", None));
+                };
+                let bytes = bytes.to_bytes();
+                let form = String::from_utf8_lossy(&bytes);
+                if handoff {
+                    token = form_value(&form, TOKEN_PARAM);
+                }
+                if stash {
+                    code = form_value(&form, CODE_PARAM);
                 }
                 ReqB::from(bytes)
             } else {
@@ -677,7 +628,7 @@ where
             if !token.is_empty() {
                 match validate(&token, &parts, None).await {
                     Ok((s, _)) if s.authenticated => {
-                        let session = session_cookie(&token, secure);
+                        let session = session_cookie(&parts, &token);
                         return Ok(redirect(StatusCode::SEE_OTHER, self_url(&parts), [session]));
                     }
                     Ok(_) => {}
@@ -698,12 +649,9 @@ where
             if let Some(error) = result.error.filter(|_| !result.authenticated) {
                 if error.code == 401 && accepts_html(&parts) && !error.sign_in_url.is_empty() {
                     let kept = match verifier {
-                        Some(v) => Some(cookie_header(
-                            VERIFIER_COOKIE,
-                            &v,
-                            secure,
-                            Some(VERIFIER_MAX_AGE),
-                        )),
+                        Some(v) => {
+                            Some(cookie_header(&parts, VERIFIER_COOKIE, &v, VERIFIER_MAX_AGE))
+                        }
                         None => (!local && is_page_visit(&parts)).then(|| keep_return(&parts)),
                     };
                     return Ok(redirect(StatusCode::FOUND, &error.sign_in_url, kept));

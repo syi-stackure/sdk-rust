@@ -53,7 +53,7 @@ async fn send(method: &str, uri: &str, headers: &[(&str, &str)], body: &str) -> 
 }
 
 async fn visit(uri: &str, accept: &str, kept: &str) -> Answer {
-    let session = format!("stackure_session={TOKEN}");
+    let session = format!("__Host-stackure_session={TOKEN}");
     let kept = format!("__Host-stackure_return={kept}");
     let headers = [("accept", accept), ("cookie", &kept), ("cookie", &session)];
     send("GET", uri, &headers, "").await

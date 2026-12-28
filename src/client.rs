@@ -16,7 +16,7 @@ use crate::config::{
     MAX_RETRIES, PLATFORM_COOKIE, REQUEST_TIMEOUT, RETRY_DELAY, SESSION_COOKIE, SIGN_IN_PAGE,
     SIGN_OUT_PATH, VALIDATE_PATH, app_id, app_secret, required_base_url,
 };
-use crate::errors::StackureError;
+use crate::errors::{INVALID_SESSION, StackureError};
 use crate::types::{
     DirectoryOptions, DirectoryPage, DirectoryUser, MagicLinkResponse, Session, Team, User,
 };
@@ -260,18 +260,39 @@ fn peer_addr(parts: &Parts) -> Option<std::net::SocketAddr> {
     parts.extensions.get::<std::net::SocketAddr>().copied()
 }
 
+/// Whether the browser's connection is secure, by the request's scheme or
+/// `X-Forwarded-Proto`.
+pub fn is_https(parts: &Parts) -> bool {
+    let secure = |s: &str| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("wss");
+    parts.uri.scheme_str().is_some_and(secure)
+        || parts
+            .headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok()?.split(',').next())
+            .is_some_and(|v| secure(v.trim()))
+}
+
+/// `name` as the browser keeps it, with `__Host-` over https.
+pub fn cookie_name(parts: &Parts, name: &str) -> String {
+    let prefix = if is_https(parts) { "__Host-" } else { "" };
+    format!("{prefix}{name}")
+}
+
 /// Read a single cookie off the request, or `""` if absent.
 #[must_use]
 pub fn cookie(parts: &Parts, name: &str) -> String {
+    let name = cookie_name(parts, name);
     parts
         .headers
         .get_all("cookie")
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
+        .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
         .find_map(|part| {
+            let part = String::from_utf8_lossy(part);
             let (key, value) = part.split_once('=')?;
-            (key.trim() == name).then(|| value.trim().trim_matches('"').to_string())
+            let blank = [' ', '\t'];
+            (key.trim_matches(blank) == name)
+                .then(|| value.trim_matches(blank).trim_matches('"').to_string())
         })
         .unwrap_or_default()
 }
@@ -541,7 +562,7 @@ async fn directory<T: serde::de::DeserializeOwned>(
     let mut query = format!("app_id={}", app_id()?);
     let token = cookie(parts, SESSION_COOKIE);
     if !is_uuid(&token) {
-        return Err(StackureError::Auth("invalid session".into()));
+        return Err(StackureError::Auth(INVALID_SESSION.into()));
     }
     for (name, value) in [("q", &o.query), ("cursor", &o.cursor)] {
         if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {

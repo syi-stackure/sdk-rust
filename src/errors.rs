@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+pub(crate) const INVALID_SESSION: &str = "invalid session";
+
 /// The single error type returned by every fallible SDK function.
 ///
 /// Match on the variant to branch on category, or call
@@ -34,6 +36,21 @@ impl StackureError {
             Self::Forbidden(_) => "forbidden",
             Self::Timeout(_) => "timeout",
             Self::Network(_) => "network",
+        }
+    }
+
+    /// The HTTP status of the error Stackure answered with, or `None` when no
+    /// error answer came.
+    #[must_use]
+    pub fn status_code(&self) -> Option<u16> {
+        match self {
+            Self::Auth(m) => (m != INVALID_SESSION).then_some(401),
+            Self::Forbidden(_) => Some(403),
+            Self::Network(m) => {
+                let (status, _) = m.strip_prefix("api error (")?.split_once(')')?;
+                status.parse().ok()
+            }
+            Self::Validation(_) | Self::Timeout(_) => None,
         }
     }
 

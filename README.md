@@ -10,6 +10,8 @@
 ```toml
 [dependencies]
 stackure = "1"
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
 ```
 
 Needs Rust 1.85 or later.
@@ -22,14 +24,21 @@ Set `STACKURE_APP_ID` and `STACKURE_APP_SECRET` from the app's page in Stackure 
 use axum::{Extension, Router, routing::get};
 use stackure::User;
 
-async fn admin(Extension(user): Extension<User>) -> String {
-    user.user_email
+async fn home(Extension(user): Extension<User>) -> String {
+    format!("Signed in as {}", user.user_email)
 }
 
-let app = Router::new()
-    .route("/admin", get(admin))
-    .layer(stackure::auth());
+#[tokio::main]
+async fn main() {
+    let app = Router::new()
+        .route("/", get(home))
+        .layer(stackure::auth());
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
+    axum::serve(listener, app).await.unwrap();
+}
 ```
+
+An app that ends TLS itself must set `X-Forwarded-Proto: https` on each request.
 
 ## Docs
 
