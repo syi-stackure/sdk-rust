@@ -20,10 +20,13 @@ pub const TOKEN_PARAM: &str = "session_token";
 pub(crate) const PLATFORM_COOKIE: &str = "session";
 pub(crate) const CODE_COOKIE: &str = "stackure_code";
 pub(crate) const VERIFIER_COOKIE: &str = "stackure_verifier";
+pub(crate) const RETURN_COOKIE: &str = "stackure_return";
 pub(crate) const CODE_PARAM: &str = "stackure_code";
 pub(crate) const SESSION_COOKIE_MAX_AGE: i32 = 34_560_000;
 pub(crate) const CODE_MAX_AGE: i32 = 60;
 pub(crate) const VERIFIER_MAX_AGE: i32 = 900;
+pub(crate) const RETURN_MAX_AGE: i32 = 600;
+pub(crate) const MAX_RETURN: usize = 2048;
 pub(crate) const VERIFIER_BYTES: usize = 32;
 
 pub(crate) const MAGIC_LINK_PATH: &str = "/api/public/auth/magic-link/send";

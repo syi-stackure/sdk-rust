@@ -14,12 +14,13 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tower::{Layer, Service};
 
 use crate::client::{
-    DevSignIn, cookie, exchange_code, form_value, sign_out, validate_mcp, validate_token,
+    DevSignIn, cookie, exchange_code, form_value, percent_decode, percent_encode, sign_out,
+    validate_mcp, validate_token,
 };
 use crate::config::{
-    CODE_COOKIE, CODE_MAX_AGE, CODE_PARAM, HOME_PAGE, MAX_HANDOFF_BODY, SESSION_COOKIE,
-    SESSION_COOKIE_MAX_AGE, SIGN_IN_PAGE, SIGN_OUT_PAGE, TOKEN_PARAM, VERIFIER_BYTES,
-    VERIFIER_COOKIE, VERIFIER_MAX_AGE, base_url, origin,
+    CODE_COOKIE, CODE_MAX_AGE, CODE_PARAM, HOME_PAGE, MAX_HANDOFF_BODY, MAX_RETURN, RETURN_COOKIE,
+    RETURN_MAX_AGE, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE, SIGN_IN_PAGE, SIGN_OUT_PAGE,
+    TOKEN_PARAM, VERIFIER_BYTES, VERIFIER_COOKIE, VERIFIER_MAX_AGE, base_url, origin,
 };
 use crate::errors::StackureError;
 use crate::events::note_events;
@@ -167,8 +168,11 @@ fn session_cookie(token: &str, secure: bool) -> String {
     cookie_header(SESSION_COOKIE, token, secure, Some(SESSION_COOKIE_MAX_AGE))
 }
 
-fn renew<B>(mut response: Response<B>, cookie: Option<String>) -> Response<B> {
-    if let Some(Ok(value)) = cookie.map(|c| c.parse()) {
+fn with_cookies<B>(
+    mut response: Response<B>,
+    cookies: impl IntoIterator<Item = String>,
+) -> Response<B> {
+    for value in cookies.into_iter().filter_map(|c| c.parse().ok()) {
         response
             .headers_mut()
             .append(http::header::SET_COOKIE, value);
@@ -176,13 +180,77 @@ fn renew<B>(mut response: Response<B>, cookie: Option<String>) -> Response<B> {
     response
 }
 
+fn original_uri(parts: &Parts) -> &http::Uri {
+    #[cfg(feature = "axum")]
+    if let Some(original) = parts.extensions.get::<axum::extract::OriginalUri>() {
+        return &original.0;
+    }
+    &parts.uri
+}
+
 fn self_url(parts: &Parts) -> &str {
-    parts
-        .uri
+    original_uri(parts)
         .path_and_query()
         .map(http::uri::PathAndQuery::as_str)
         .filter(|p| p.starts_with('/') && !p.starts_with("//") && !p.starts_with("/\\"))
         .unwrap_or("/")
+}
+
+fn is_page_visit(parts: &Parts) -> bool {
+    parts.method == http::Method::GET
+        && accepts_html(parts)
+        && parts
+            .headers
+            .get("sec-fetch-dest")
+            .is_none_or(|v| v == "document")
+}
+
+fn return_cookie(parts: &Parts, value: &str, max_age: i32) -> String {
+    let secure = is_https(parts);
+    cookie_header(&return_cookie_name(parts), value, secure, Some(max_age))
+}
+
+fn return_cookie_name(parts: &Parts) -> String {
+    let prefix = if is_https(parts) { "__Host-" } else { "" };
+    format!("{prefix}{RETURN_COOKIE}")
+}
+
+fn return_path(url: &str) -> Option<String> {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let token = format!("{TOKEN_PARAM}=");
+    let kept: Vec<_> = query
+        .split('&')
+        .filter(|p| !p.starts_with(&token))
+        .collect();
+    let query = kept.join("&");
+    let to = if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{query}")
+    };
+    (to.starts_with('/')
+        && !to.starts_with("//")
+        && !to.starts_with("/\\")
+        && to.bytes().all(|b| b.is_ascii_graphic())
+        && percent_encode(&to).len() <= MAX_RETURN)
+        .then_some(to)
+}
+
+fn keep_return(parts: &Parts) -> String {
+    match return_path(self_url(parts)) {
+        Some(to) => return_cookie(parts, &percent_encode(&to), RETURN_MAX_AGE),
+        None => return_cookie(parts, "", 0),
+    }
+}
+
+fn take_return(parts: &Parts) -> (Option<String>, Option<String>) {
+    let kept = cookie(parts, &return_cookie_name(parts));
+    if kept.is_empty() || !is_page_visit(parts) {
+        return (None, None);
+    }
+    let to = return_path(&percent_decode(&kept))
+        .filter(|to| Some(to) != return_path(self_url(parts)).as_ref());
+    (to, Some(return_cookie(parts, "", 0)))
 }
 
 /// The `Origin` of a form POST, or `None` for any other request.
@@ -229,13 +297,17 @@ fn dev_sign_in(parts: &Parts, verifier: &str) -> DevSignIn {
     }
 }
 
-fn see_other<B: From<Bytes>>(parts: &Parts, cookie: String) -> Response<B> {
-    Response::builder()
-        .status(StatusCode::SEE_OTHER)
-        .header("location", self_url(parts))
-        .header("set-cookie", cookie)
+fn redirect<B: From<Bytes>>(
+    status: StatusCode,
+    location: &str,
+    cookies: impl IntoIterator<Item = String>,
+) -> Response<B> {
+    let response = Response::builder()
+        .status(status)
+        .header("location", location)
         .body(B::from(Bytes::new()))
-        .expect("handoff response is always valid")
+        .expect("redirect response is always valid");
+    with_cookies(response, cookies)
 }
 
 /// Stash the one-time code Stackure posted to a localhost page, or swap a
@@ -248,7 +320,7 @@ async fn local_sign_in<B: From<Bytes>>(parts: &Parts, posted: &str) -> Option<Re
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         let stash = cookie_header(CODE_COOKIE, posted, secure, Some(CODE_MAX_AGE));
-        return Some(see_other(parts, stash));
+        return Some(redirect(StatusCode::SEE_OTHER, self_url(parts), [stash]));
     }
 
     let code = cookie(parts, CODE_COOKIE);
@@ -340,13 +412,7 @@ fn error_body(error: &VerifyError) -> Bytes {
 fn mcp_url(parts: &Parts) -> String {
     let host = host(parts);
     let scheme = if is_https(parts) { "https" } else { "http" };
-    #[cfg(feature = "axum")]
-    let path = parts
-        .extensions
-        .get::<axum::extract::OriginalUri>()
-        .map_or(parts.uri.path(), |u| u.0.path());
-    #[cfg(not(feature = "axum"))]
-    let path = parts.uri.path();
+    let path = original_uri(parts).path();
     format!("{scheme}://{host}{path}")
 }
 
@@ -612,7 +678,7 @@ where
                 match validate(&token, &parts, None).await {
                     Ok((s, _)) if s.authenticated => {
                         let session = session_cookie(&token, secure);
-                        return Ok(see_other(&parts, session));
+                        return Ok(redirect(StatusCode::SEE_OTHER, self_url(&parts), [session]));
                     }
                     Ok(_) => {}
                     Err(e) => return Ok(refuse(&parts, &verify_failed(e))),
@@ -631,32 +697,30 @@ where
 
             if let Some(error) = result.error.filter(|_| !result.authenticated) {
                 if error.code == 401 && accepts_html(&parts) && !error.sign_in_url.is_empty() {
-                    let mut response = Response::builder()
-                        .status(StatusCode::FOUND)
-                        .header("location", error.sign_in_url);
-                    if let Some(verifier) = verifier {
-                        response = response.header(
-                            "set-cookie",
-                            cookie_header(
-                                VERIFIER_COOKIE,
-                                &verifier,
-                                secure,
-                                Some(VERIFIER_MAX_AGE),
-                            ),
-                        );
-                    }
-                    return Ok(response
-                        .body(ResB::from(Bytes::new()))
-                        .expect("redirect response is always valid"));
+                    let kept = match verifier {
+                        Some(v) => Some(cookie_header(
+                            VERIFIER_COOKIE,
+                            &v,
+                            secure,
+                            Some(VERIFIER_MAX_AGE),
+                        )),
+                        None => (!local && is_page_visit(&parts)).then(|| keep_return(&parts)),
+                    };
+                    return Ok(redirect(StatusCode::FOUND, &error.sign_in_url, kept));
                 }
                 return Ok(refuse(&parts, &error));
             }
 
+            let (to, cleared) = take_return(&parts);
+            let cookies = renewal.into_iter().chain(cleared);
+            if let Some(to) = to {
+                return Ok(redirect(StatusCode::SEE_OTHER, &to, cookies));
+            }
             if let Some(user) = result.user {
                 parts.extensions.insert(user);
             }
             let response = inner.call(Request::from_parts(parts, body)).await?;
-            Ok(renew(response, renewal))
+            Ok(with_cookies(response, cookies))
         })
     }
 }

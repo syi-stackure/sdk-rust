@@ -265,10 +265,10 @@ fn peer_addr(parts: &Parts) -> Option<std::net::SocketAddr> {
 pub fn cookie(parts: &Parts, name: &str) -> String {
     parts
         .headers
-        .get("cookie")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .split(';')
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
         .find_map(|part| {
             let (key, value) = part.split_once('=')?;
             (key.trim() == name).then(|| value.trim().trim_matches('"').to_string())
@@ -300,7 +300,7 @@ pub fn form_value(encoded: &str, name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn percent_decode(s: &str) -> String {
+pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -331,7 +331,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn percent_encode(s: &str) -> String {
+pub fn percent_encode(s: &str) -> String {
     use std::fmt::Write as _;
     s.bytes().fold(String::new(), |mut out, b| {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
