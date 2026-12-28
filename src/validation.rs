@@ -65,3 +65,44 @@ pub fn validate_uuid(value: &str, field_name: &str) -> Result<(), StackureError>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_email, validate_uuid};
+
+    #[test]
+    fn email_needs_one_at_and_a_dotted_domain() {
+        assert!(validate_email("user@example.com").is_ok());
+        for email in [
+            "",
+            "user",
+            "@example.com",
+            "user@",
+            "user@example",
+            "user@.com",
+            "user@example.",
+            "user @example.com",
+            "user@@example.com",
+            "user@example.com\n",
+        ] {
+            assert!(validate_email(email).is_err(), "{email:?}");
+        }
+    }
+
+    #[test]
+    fn uuid_is_version_4_in_full_form() {
+        assert!(validate_uuid("11111111-1111-4111-8111-111111111111", "id").is_ok());
+        assert!(validate_uuid("ABCDEFAB-CDEF-4ABC-BDEF-ABCDEFABCDEF", "id").is_ok());
+        for id in [
+            "",
+            "11111111111141118111111111111111",
+            "11111111-1111-1111-8111-111111111111",
+            "11111111-1111-4111-7111-111111111111",
+            "11111111-1111-4111-8111-11111111111g",
+            "11111111-1111-4111-8111-111111111111\r",
+            "11111111-1111-4111-8111-11111111111;",
+        ] {
+            assert!(validate_uuid(id, "id").is_err(), "{id:?}");
+        }
+    }
+}

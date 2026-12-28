@@ -130,3 +130,31 @@ pub(crate) fn app_id() -> Result<&'static str, StackureError> {
 pub(crate) fn app_secret() -> Result<&'static str, StackureError> {
     loaded().app_secret.as_deref().map_err(StackureError::clone)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::origin_of;
+
+    #[test]
+    fn base_url_is_https_or_http_on_loopback_without_query_or_fragment() {
+        for url in [
+            "https://eu.stackure.com",
+            "http://localhost:3000",
+            "http://127.0.0.1",
+        ] {
+            assert_eq!(origin_of(url).as_deref(), Some(url));
+        }
+        for url in [
+            "http://eu.stackure.com",
+            "http://localhost.example.com",
+            "http://localhost@stackure.com",
+            "ftp://localhost",
+            "eu.stackure.com",
+            "https://",
+            "https://eu.stackure.com?a=b",
+            "https://eu.stackure.com#a",
+        ] {
+            assert_eq!(origin_of(url), None, "{url}");
+        }
+    }
+}
