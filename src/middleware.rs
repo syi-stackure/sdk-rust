@@ -23,7 +23,7 @@ use crate::config::{
     TOKEN_PARAM, VERIFIER_BYTES, VERIFIER_COOKIE, VERIFIER_MAX_AGE, base_url, origin,
 };
 use crate::errors::StackureError;
-use crate::events::note_events;
+use crate::events::{knock_status, note_events};
 use crate::types::{Session, User, VerifyError, VerifyResult};
 use crate::validation::is_loopback_host;
 
@@ -401,6 +401,23 @@ fn deny<B: From<Bytes>>(status: StatusCode, error: &str, challenge: Option<&str>
         .expect("error response is always valid")
 }
 
+async fn answer_knock<B: From<Bytes>>(parts: &Parts) -> Option<Response<B>> {
+    let signature = parts.headers.get("stackure-signature")?;
+    if parts.method != http::Method::POST {
+        return None;
+    }
+    let status = knock_status(signature.to_str().unwrap_or_default()).await;
+    Some(match status {
+        StatusCode::NO_CONTENT => {
+            let mut response = Response::new(B::from(Bytes::new()));
+            *response.status_mut() = status;
+            response
+        }
+        StatusCode::UNAUTHORIZED => deny(status, "invalid signature", None),
+        _ => deny(status, "closed organizations not deleted yet", None),
+    })
+}
+
 fn same_origin_post(parts: &Parts) -> bool {
     let header = |name: &str| {
         parts
@@ -580,6 +597,10 @@ where
 
         Box::pin(async move {
             let (mut parts, body) = req.into_parts();
+
+            if let Some(response) = answer_knock(&parts).await {
+                return Ok(response);
+            }
 
             if mcp {
                 let session = match validate_mcp(&mcp_url(&parts), &parts).await {

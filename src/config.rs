@@ -11,6 +11,9 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_RETRIES: u32 = 1;
 pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(500);
 pub(crate) const MAX_EVENTS: u32 = 100;
+pub(crate) const MAX_KNOCK_AGE: u64 = 300;
+/// As long as Stackure holds an event for the app that took it.
+pub(crate) const DELETE_WAIT: Duration = Duration::from_secs(300);
 pub(crate) const MAX_HANDOFF_BODY: usize = 4096;
 
 pub(crate) const SESSION_COOKIE: &str = "stackure_session";
@@ -93,8 +96,8 @@ fn read_base_url() -> (Result<String, StackureError>, String) {
 
 fn read() -> Env {
     let (base_url, origin) = read_base_url();
-    let app_id =
-        required("STACKURE_APP_ID").and_then(|v| validate_uuid(&v, "STACKURE_APP_ID").map(|()| v));
+    let app_id = required("STACKURE_APP_ID")
+        .and_then(|v| validate_uuid(&v, "STACKURE_APP_ID").map(|()| v.to_ascii_lowercase()));
     Env {
         base_url,
         origin,

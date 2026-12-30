@@ -165,18 +165,38 @@
 //!
 //! `account_id` is the closed organization's ID, the same value as
 //! [`User::account_id`]. There is no scheduled job, endpoint or setting to
-//! add. The SDK checks once when [`on_org_closed`] is called inside a tokio
-//! runtime, and Stackure reports new closures on the session checks the SDK
-//! already makes. The SDK then runs the function in the background, once for
-//! each closed organization, and tells Stackure each one is done when the
-//! function returns `Ok`.
+//! add. Stackure tells the app at once with a signed POST to its registered
+//! URL, or its MCP URL, that says only that closures wait. The [`auth`] and
+//! [`mcp`] layers check the signature and answer it before your code and
+//! before any session check. The SDK also checks once when [`on_org_closed`]
+//! is called inside a tokio runtime, and Stackure reports waiting closures on
+//! the session checks the SDK already makes. The SDK then runs the function
+//! once for each closed organization and tells Stackure each one is done when
+//! the function returns `Ok`.
 //!
-//! The same organization can arrive again, for example when the app stops
-//! between deleting and telling Stackure, so the function must also succeed
-//! when there is nothing left to delete. When it returns an error or panics,
-//! the SDK prints it to standard error and tries that organization again on a
-//! later check, at least 5 minutes later. Stackure keeps each one waiting for
-//! 1 year.
+//! The route at that URL must take a POST, as the sign-in handoff needs too:
+//! add the layer with `Router::layer`. Add it after, so outside, any layer that
+//! turns away a POST from another site, such as a CSRF check. Let a POST with
+//! a `Stackure-Signature` header through a firewall or bot filter in front of
+//! the app. If one can't get through, Stackure tries again for about 7 days,
+//! and the next session check still delivers.
+//!
+//! The function must be safe to repeat and to overlap: the same organization
+//! can arrive again, for example when the app stops between deleting and
+//! telling Stackure, and 2 copies of the app can delete it at the same time. It
+//! must also succeed when there is nothing left to delete. When it returns an
+//! error or panics, the SDK prints it to standard error, goes on to the next
+//! organization, and tries that one again when Stackure next tells it or on a
+//! later check, at least 5 minutes later. When it still runs after 5 minutes,
+//! the SDK prints that, goes on to the next organization, and tells Stackure
+//! when it ends. Stackure keeps each one waiting for 1 year.
+//!
+//! Stackure's POST is answered when the deletes are done. Stackure waits 1
+//! minute for the answer, and a delete carries on after that for as long as the
+//! process runs. Some hosts, such as serverless ones, stop a process once it has
+//! answered or its caller has hung up, or end a request sooner. There, hand a
+//! delete that can take longer to the host's own background job, or do it in
+//! steps that are safe to repeat and return an error until all are done.
 //!
 //! Until [`on_org_closed`] is registered, the SDK prints once to standard
 //! error that closed organizations are waiting, and the app's page in
