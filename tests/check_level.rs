@@ -14,11 +14,11 @@ const PERSON: &str = r#"{"authenticated":true,"user":{"user_id":"u","account_id"
 const CHILD: &str = "CHECK_LEVEL_CHILD";
 const FAILED: &str = "stackure: ";
 type Step = (&'static str, u64, u16, &'static str);
-const CHECKS: [Step; 17] = [
+const CHECKS: &[Step] = &[
     ("refused app", 0, 403, "stderr"),
     ("unknown app", 0, 400, "stderr"),
     ("over the rate limit", 0, 429, "stderr"),
-    ("first 5xx, a refusal long before", 61, 500, "stdout"),
+    ("first 5xx, a refusal long before", 601, 500, "stdout"),
     ("answered in an outage", 30, 200, ""),
     ("5xx for under a minute", 20, 500, "stdout"),
     ("5xx for over a minute, others answered", 15, 500, "stderr"),
@@ -26,25 +26,37 @@ const CHECKS: [Step; 17] = [
     ("5xx after a refusal", 0, 500, "stderr"),
     ("answered", 0, 200, ""),
     (
-        "5xx a minute after the last, answered between",
-        61,
+        "5xx ten minutes after the last, answered between",
+        601,
         500,
         "stdout",
     ),
     ("visitor without a session", 0, NO_SESSION, ""),
     (
-        "5xx a minute after the last, none answered",
-        61,
+        "5xx ten minutes after the last, none answered",
+        601,
         500,
         "stderr",
     ),
     ("answered again", 0, 200, ""),
-    ("timeout", 61, TIMEOUT, "stdout"),
+    ("first of one every 90 seconds", 601, 500, "stdout"),
+    ("answered after the first", 0, 200, ""),
+    ("second of one every 90 seconds", 90, 500, "stderr"),
+    ("answered after the second", 0, 200, ""),
+    ("third of one every 90 seconds", 90, 500, "stderr"),
+    ("answered after the third", 0, 200, ""),
+    ("first of one an hour", 3600, 500, "stdout"),
+    ("answered in the first hour", 0, 200, ""),
+    ("second of one an hour", 3600, 500, "stdout"),
+    ("answered in the second hour", 0, 200, ""),
+    ("third of one an hour", 3600, 500, "stdout"),
+    ("answered in the third hour", 0, 200, ""),
+    ("timeout", 601, TIMEOUT, "stdout"),
     ("network failure", 0, NETWORK, "stdout"),
     ("answered at last", 0, 200, ""),
 ];
 const SIGN_OUTS: [Step; 4] = [
-    ("first 5xx", 61, 500, "stdout"),
+    ("first 5xx", 601, 500, "stdout"),
     ("refused", 0, 403, "stderr"),
     ("signed out", 0, 200, ""),
     (
@@ -56,8 +68,8 @@ const SIGN_OUTS: [Step; 4] = [
 ];
 const LOCAL_SIGN_INS: [Step; 1] = [("a code nobody gave", 0, 403, "stdout")];
 const KINDS: [(&str, &[Step]); 4] = [
-    ("auth", &CHECKS),
-    ("mcp", &CHECKS),
+    ("auth", CHECKS),
+    ("mcp", CHECKS),
     ("logout", &SIGN_OUTS),
     ("localhost", &LOCAL_SIGN_INS),
 ];

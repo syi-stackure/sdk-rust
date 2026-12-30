@@ -11,6 +11,7 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_RETRIES: u32 = 1;
 pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(500);
 pub(crate) const MAX_CHECK_OUTAGE: Duration = Duration::from_secs(60);
+pub(crate) const MAX_OUTAGE_GAP: Duration = Duration::from_secs(600);
 pub(crate) const MAX_EVENTS: u32 = 100;
 pub(crate) const MAX_KNOCK_AGE: u64 = 300;
 /// As long as Stackure holds an event for the app that took it.

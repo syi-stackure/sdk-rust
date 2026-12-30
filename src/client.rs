@@ -14,8 +14,9 @@ use tokio::time::Instant;
 
 use crate::config::{
     DIRECTORY_TEAMS_PATH, DIRECTORY_USERS_PATH, EVENTS_PATH, EXCHANGE_PATH, MAGIC_LINK_PATH,
-    MAX_CHECK_OUTAGE, MAX_RETRIES, PLATFORM_COOKIE, REQUEST_TIMEOUT, RETRY_DELAY, SESSION_COOKIE,
-    SIGN_IN_PAGE, SIGN_OUT_PATH, VALIDATE_PATH, app_id, app_secret, required_base_url,
+    MAX_CHECK_OUTAGE, MAX_OUTAGE_GAP, MAX_RETRIES, PLATFORM_COOKIE, REQUEST_TIMEOUT, RETRY_DELAY,
+    SESSION_COOKIE, SIGN_IN_PAGE, SIGN_OUT_PATH, VALIDATE_PATH, app_id, app_secret,
+    required_base_url,
 };
 use crate::errors::{INVALID_SESSION, StackureError};
 use crate::types::{
@@ -36,7 +37,7 @@ pub(crate) fn note_failed_check() -> bool {
     let now = Instant::now();
     let since = outage
         .as_ref()
-        .filter(|o| !o.answered || now - o.last_failure <= MAX_CHECK_OUTAGE)
+        .filter(|o| !o.answered || now - o.last_failure <= MAX_OUTAGE_GAP)
         .map_or(now, |o| o.since);
     *outage = Some(Outage {
         since,
