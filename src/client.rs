@@ -23,17 +23,33 @@ use crate::types::{
 };
 use crate::validation::{is_uuid, validate_email};
 
-static CHECKS_FAILING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
-
-fn checks_failing_since() -> MutexGuard<'static, Option<Instant>> {
-    CHECKS_FAILING_SINCE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+struct Outage {
+    since: Instant,
+    last_failure: Instant,
+    answered: bool,
 }
 
+static OUTAGE: Mutex<Option<Outage>> = Mutex::new(None);
+
 pub(crate) fn note_failed_check() -> bool {
+    let mut outage = OUTAGE.lock().unwrap_or_else(PoisonError::into_inner);
     let now = Instant::now();
-    now - *checks_failing_since().get_or_insert(now) > MAX_CHECK_OUTAGE
+    let since = outage
+        .as_ref()
+        .filter(|o| !o.answered || now - o.last_failure <= MAX_CHECK_OUTAGE)
+        .map_or(now, |o| o.since);
+    *outage = Some(Outage {
+        since,
+        last_failure: now,
+        answered: false,
+    });
+    now - since > MAX_CHECK_OUTAGE
+}
+
+fn note_answered_check() {
+    if let Some(outage) = &mut *OUTAGE.lock().unwrap_or_else(PoisonError::into_inner) {
+        outage.answered = true;
+    }
 }
 
 type HttpsClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
@@ -452,7 +468,7 @@ pub async fn validate_token(
         parts,
     )
     .await?;
-    *checks_failing_since() = None;
+    note_answered_check();
     Ok(out)
 }
 
@@ -671,7 +687,7 @@ pub(crate) async fn validate_mcp(url: &str, parts: &Parts) -> Result<McpSession,
 
     let session = serde_json::from_value(data)
         .map_err(|_| StackureError::Network("unexpected API response format".into()))?;
-    *checks_failing_since() = None;
+    note_answered_check();
     Ok(session)
 }
 

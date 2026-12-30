@@ -40,6 +40,10 @@ async fn main() {
 
 An app that ends TLS itself must set `X-Forwarded-Proto: https` on each request.
 
+## Logs
+
+A sign-in check that can't reach Stackure is logged at info, and at error once such failures go on for over 60 seconds. A process that lives for one request never reaches 60 seconds, so there an outage shows at your host, not in the SDK's log.
+
 ## Docs
 
 - Guide and reference: [stackure.com/docs/rust](https://stackure.com/docs/rust)

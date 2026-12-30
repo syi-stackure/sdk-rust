@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::{Display, Write};
 use std::future::Future;
+use std::io::Write as _;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -79,7 +80,8 @@ pub(crate) fn note_events(waiting: u64) {
 fn handler() -> Option<OrgClosed> {
     let f = org_closed();
     if f.is_none() && !UNHANDLED.swap(true, Ordering::Relaxed) {
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "stackure: closed organizations are waiting for this app to delete their data. Register stackure::on_org_closed to delete it."
         );
     }
@@ -104,7 +106,10 @@ async fn drain(f: &OrgClosed) -> bool {
 }
 
 fn not_deleted(e: &str) -> bool {
-    eprintln!("stackure: closed organizations not deleted yet: {e}");
+    let _ = writeln!(
+        std::io::stderr(),
+        "stackure: closed organizations not deleted yet: {e}"
+    );
     false
 }
 

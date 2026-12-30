@@ -1,10 +1,10 @@
 #![cfg(feature = "axum")]
 
-use axum::{Router, body::Body, routing::any};
-use http::Request;
-use std::io::{Read, Write};
+use axum::{Router, body::Body, response::Response, routing::any};
+use http::{Request, StatusCode};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -12,23 +12,57 @@ use tower::ServiceExt;
 const TOKEN: &str = "11111111-1111-4111-8111-111111111111";
 const PERSON: &str = r#"{"authenticated":true,"user":{"user_id":"u","account_id":"a","user_email":"user@example.com","user_first_name":"A","user_last_name":"B"}}"#;
 const CHILD: &str = "CHECK_LEVEL_CHILD";
-const FAILED: &str = "stackure: verification error: ";
-const STEPS: [(&str, u64, u16, &str); 14] = [
+const FAILED: &str = "stackure: ";
+type Step = (&'static str, u64, u16, &'static str);
+const CHECKS: [Step; 17] = [
     ("refused app", 0, 403, "stderr"),
     ("unknown app", 0, 400, "stderr"),
     ("over the rate limit", 0, 429, "stderr"),
     ("first 5xx, a refusal long before", 61, 500, "stdout"),
-    ("5xx for under a minute", 59, 500, "stdout"),
-    ("visitor without a session", 0, NO_SESSION, ""),
-    ("5xx for over a minute", 2, 500, "stderr"),
+    ("answered in an outage", 30, 200, ""),
+    ("5xx for under a minute", 20, 500, "stdout"),
+    ("5xx for over a minute, others answered", 15, 500, "stderr"),
     ("refused in an outage", 0, 403, "stderr"),
     ("5xx after a refusal", 0, 500, "stderr"),
     ("answered", 0, 200, ""),
-    ("5xx after an answer", 0, 500, "stdout"),
-    ("timeout", 0, TIMEOUT, "stdout"),
-    ("network failure", 0, NETWORK, "stdout"),
+    (
+        "5xx a minute after the last, answered between",
+        61,
+        500,
+        "stdout",
+    ),
+    ("visitor without a session", 0, NO_SESSION, ""),
+    (
+        "5xx a minute after the last, none answered",
+        61,
+        500,
+        "stderr",
+    ),
     ("answered again", 0, 200, ""),
+    ("timeout", 61, TIMEOUT, "stdout"),
+    ("network failure", 0, NETWORK, "stdout"),
+    ("answered at last", 0, 200, ""),
 ];
+const SIGN_OUTS: [Step; 4] = [
+    ("first 5xx", 61, 500, "stdout"),
+    ("refused", 0, 403, "stderr"),
+    ("signed out", 0, 200, ""),
+    (
+        "5xx for over a minute, a sign-out between",
+        61,
+        500,
+        "stderr",
+    ),
+];
+const LOCAL_SIGN_INS: [Step; 1] = [("a code nobody gave", 0, 403, "stdout")];
+const KINDS: [(&str, &[Step]); 4] = [
+    ("auth", &CHECKS),
+    ("mcp", &CHECKS),
+    ("logout", &SIGN_OUTS),
+    ("localhost", &LOCAL_SIGN_INS),
+];
+const READY: &str = "ready";
+const ANSWERED: i32 = 7;
 const NO_SESSION: u16 = 0;
 const TIMEOUT: u16 = 1;
 const NETWORK: u16 = 2;
@@ -63,65 +97,100 @@ fn stub() -> String {
     base
 }
 
-async fn check_each_step() {
+async fn sign_out(parts: http::request::Parts) -> Response {
+    stackure::logout(&parts).await
+}
+
+async fn call(kind: &str, answer: u16) -> StatusCode {
+    *ANSWER.lock().unwrap() = answer;
     let route = || Router::new().route("/", any(|| async {}));
-    for (kind, app) in [
-        ("auth", route().layer(stackure::auth())),
-        ("mcp", route().layer(stackure::mcp())),
-    ] {
-        for (name, seconds, answer, _) in STEPS {
+    let app = match kind {
+        "mcp" => route().layer(stackure::mcp()),
+        "logout" => Router::new().route("/", any(sign_out)),
+        _ => route().layer(stackure::auth()),
+    };
+    let request = Request::builder().uri("/");
+    let request = if kind == "localhost" {
+        request
+            .header("host", "localhost:3000")
+            .header("cookie", format!("stackure_code={}", "a".repeat(64)))
+    } else {
+        request
+            .method(if kind == "logout" { "POST" } else { "GET" })
+            .header("host", "app.example.com")
+            .header("x-forwarded-proto", "https")
+            .header("sec-fetch-site", "same-origin")
+            .header(
+                "cookie",
+                if answer == NO_SESSION {
+                    String::new()
+                } else {
+                    format!("__Host-stackure_session={TOKEN}")
+                },
+            )
+    };
+    app.oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn take_each_step() {
+    for (kind, steps) in KINDS {
+        for &(name, seconds, answer, _) in steps {
             if kind == "mcp" && answer == NO_SESSION {
                 continue;
             }
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(seconds)).await;
             tokio::time::resume();
-            *ANSWER.lock().unwrap() = answer;
             println!("\n== {kind}, {name}");
             eprintln!("\n== {kind}, {name}");
-            let mut request = Request::builder()
-                .uri("/")
-                .header("host", "app.example.com")
-                .header("x-forwarded-proto", "https");
-            if answer != NO_SESSION {
-                request = request.header("cookie", format!("__Host-stackure_session={TOKEN}"));
-            }
-            let request = request.body(Body::empty()).unwrap();
-            app.clone().oneshot(request).await.unwrap();
+            call(kind, answer).await;
         }
     }
 }
 
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+fn child(test: &str) -> Command {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .env("STACKURE_APP_ID", TOKEN)
+        .env("STACKURE_APP_SECRET", "secret");
+    child
+}
+
 fn failed_lines(output: &[u8], step: &str) -> usize {
-    let output = String::from_utf8_lossy(output);
-    let lines = output.split(&format!("== {step}\n")).nth(1).unwrap();
-    lines.split("\n== ").next().unwrap().matches(FAILED).count()
+    String::from_utf8_lossy(output)
+        .lines()
+        .skip_while(|line| *line != format!("== {step}"))
+        .skip(1)
+        .take_while(|line| !line.starts_with("== "))
+        .filter(|line| line.starts_with(FAILED))
+        .count()
 }
 
 #[test]
-fn failed_check_is_on_stderr_only_when_it_is_refused_or_lasts() {
+fn failed_call_is_on_stderr_only_when_it_is_refused_or_lasts() {
     if std::env::var(CHILD).is_ok() {
         unsafe { std::env::set_var("STACKURE_BASE_URL", stub()) };
-        return tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(check_each_step());
+        return block_on(take_each_step());
     }
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "failed_check_is_on_stderr_only_when_it_is_refused_or_lasts",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .env("STACKURE_APP_ID", TOKEN)
-        .env("STACKURE_APP_SECRET", "secret")
+    let output = child("failed_call_is_on_stderr_only_when_it_is_refused_or_lasts")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    for kind in ["auth", "mcp"] {
-        for (name, _, answer, stream) in STEPS {
+    for (kind, steps) in KINDS {
+        for &(name, _, answer, stream) in steps {
             if kind == "mcp" && answer == NO_SESSION {
                 continue;
             }
@@ -140,23 +209,40 @@ fn failed_check_is_on_stderr_only_when_it_is_refused_or_lasts() {
 }
 
 #[test]
+fn request_is_answered_when_no_log_can_be_written() {
+    if std::env::var(CHILD).is_ok() {
+        unsafe { std::env::set_var("STACKURE_BASE_URL", stub()) };
+        println!("{READY}");
+        std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+        let answered = block_on(async {
+            call("auth", 500).await == StatusCode::INTERNAL_SERVER_ERROR
+                && call("auth", 403).await == StatusCode::INTERNAL_SERVER_ERROR
+                && call("logout", 403).await == StatusCode::SEE_OTHER
+                && call("localhost", 403).await == StatusCode::UNAUTHORIZED
+        });
+        std::process::exit(if answered { ANSWERED } else { 1 });
+    }
+    let mut child = child("request_is_answered_when_no_log_can_be_written")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    assert!(stdout.lines().any(|line| line.unwrap().ends_with(READY)));
+    drop(child.stderr.take());
+    drop(child.stdin.take());
+    assert_eq!(child.wait().unwrap().code(), Some(ANSWERED));
+}
+
+#[test]
 fn unset_app_id_is_on_stderr_at_once() {
     if std::env::var(CHILD).is_ok() {
         let (parts, ()) = Request::new(()).into_parts();
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(stackure::verify(&parts));
+        block_on(stackure::verify(&parts));
         return;
     }
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "unset_app_id_is_on_stderr_at_once",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
+    let output = child("unset_app_id_is_on_stderr_at_once")
         .env_remove("STACKURE_APP_ID")
         .output()
         .unwrap();

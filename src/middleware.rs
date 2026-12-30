@@ -1,6 +1,7 @@
 //! Session verification and the tower authentication middleware.
 
 use std::future::Future;
+use std::io::{Write, stderr, stdout};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -111,18 +112,18 @@ async fn validate(
     Ok((out.session, out.renewed))
 }
 
-fn log_check_error(e: &StackureError) {
+fn log_failed_call(what: &str, e: &StackureError) {
     let refused =
         matches!(e, StackureError::Validation(_)) || matches!(e.status_code(), Some(400..=499));
-    if refused || note_failed_check() {
-        eprintln!("stackure: verification error: {e}");
+    let _ = if refused || note_failed_check() {
+        writeln!(stderr(), "stackure: {what}: {e}")
     } else {
-        println!("stackure: verification error: {e}");
-    }
+        writeln!(stdout(), "stackure: {what}: {e}")
+    };
 }
 
 fn verify_failed(e: &StackureError) -> VerifyError {
-    log_check_error(e);
+    log_failed_call("verification error", e);
     VerifyError {
         code: 500,
         message: "Authentication verification failed".into(),
@@ -319,7 +320,7 @@ async fn local_sign_in<B: From<Bytes>>(parts: &Parts, posted: &str) -> Option<Re
             .header("set-cookie", session_cookie(parts, &token))
             .body(B::from(Bytes::new())),
         Err(e) => {
-            eprintln!("stackure: localhost sign-in failed: {e}");
+            let _ = writeln!(stdout(), "stackure: localhost sign-in failed: {e}");
             if accepts_html(parts) {
                 response
                     .status(StatusCode::SEE_OTHER)
@@ -493,7 +494,7 @@ pub async fn logout<B: Default>(parts: &Parts) -> Response<B> {
     if same_origin_post(parts) {
         match sign_out(parts).await {
             Ok(()) => path = HOME_PAGE,
-            Err(e) => eprintln!("stackure: sign-out error: {e}"),
+            Err(e) => log_failed_call("sign-out error", &e),
         }
         response = response.header("set-cookie", cookie_header(parts, SESSION_COOKIE, "", 0));
     }
@@ -616,7 +617,7 @@ where
                 let session = match validate_mcp(&mcp_url(&parts), &parts).await {
                     Ok(session) => session,
                     Err(e) => {
-                        log_check_error(&e);
+                        log_failed_call("verification error", &e);
                         return Ok(deny(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None));
                     }
                 };
