@@ -14,8 +14,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tower::{Layer, Service};
 
 use crate::client::{
-    DevSignIn, cookie, cookie_name, exchange_code, form_value, is_https, percent_decode,
-    percent_encode, sign_out, validate_mcp, validate_token,
+    DevSignIn, cookie, cookie_name, exchange_code, form_value, is_https, note_failed_check,
+    percent_decode, percent_encode, sign_out, validate_mcp, validate_token,
 };
 use crate::config::{
     CODE_COOKIE, CODE_MAX_AGE, CODE_PARAM, HOME_PAGE, MAX_HANDOFF_BODY, MAX_RETURN, RETURN_COOKIE,
@@ -51,7 +51,7 @@ async fn check(parts: &Parts, dev: Option<&DevSignIn>) -> (VerifyResult, Option<
     let (session, renewed) = match validate(&token, parts, dev).await {
         Ok(out) => out,
         Err(e) => {
-            let error = Some(verify_failed(e));
+            let error = Some(verify_failed(&e));
             return (
                 VerifyResult {
                     error,
@@ -111,8 +111,18 @@ async fn validate(
     Ok((out.session, out.renewed))
 }
 
-fn verify_failed(e: impl std::fmt::Display) -> VerifyError {
-    eprintln!("stackure: verification error: {e}");
+fn log_check_error(e: &StackureError) {
+    let refused =
+        matches!(e, StackureError::Validation(_)) || matches!(e.status_code(), Some(400..=499));
+    if refused || note_failed_check() {
+        eprintln!("stackure: verification error: {e}");
+    } else {
+        println!("stackure: verification error: {e}");
+    }
+}
+
+fn verify_failed(e: &StackureError) -> VerifyError {
+    log_check_error(e);
     VerifyError {
         code: 500,
         message: "Authentication verification failed".into(),
@@ -606,7 +616,7 @@ where
                 let session = match validate_mcp(&mcp_url(&parts), &parts).await {
                     Ok(session) => session,
                     Err(e) => {
-                        eprintln!("stackure: verification error: {e}");
+                        log_check_error(&e);
                         return Ok(deny(StatusCode::SERVICE_UNAVAILABLE, "unavailable", None));
                     }
                 };
@@ -653,7 +663,7 @@ where
                         return Ok(redirect(StatusCode::SEE_OTHER, self_url(&parts), [session]));
                     }
                     Ok(_) => {}
-                    Err(e) => return Ok(refuse(&parts, &verify_failed(e))),
+                    Err(e) => return Ok(refuse(&parts, &verify_failed(&e))),
                 }
             }
 

@@ -10,17 +10,31 @@ use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
+use tokio::time::Instant;
 
 use crate::config::{
     DIRECTORY_TEAMS_PATH, DIRECTORY_USERS_PATH, EVENTS_PATH, EXCHANGE_PATH, MAGIC_LINK_PATH,
-    MAX_RETRIES, PLATFORM_COOKIE, REQUEST_TIMEOUT, RETRY_DELAY, SESSION_COOKIE, SIGN_IN_PAGE,
-    SIGN_OUT_PATH, VALIDATE_PATH, app_id, app_secret, required_base_url,
+    MAX_CHECK_OUTAGE, MAX_RETRIES, PLATFORM_COOKIE, REQUEST_TIMEOUT, RETRY_DELAY, SESSION_COOKIE,
+    SIGN_IN_PAGE, SIGN_OUT_PATH, VALIDATE_PATH, app_id, app_secret, required_base_url,
 };
 use crate::errors::{INVALID_SESSION, StackureError};
 use crate::types::{
     DirectoryOptions, DirectoryPage, DirectoryUser, MagicLinkResponse, Session, Team, User,
 };
 use crate::validation::{is_uuid, validate_email};
+
+static CHECKS_FAILING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn checks_failing_since() -> MutexGuard<'static, Option<Instant>> {
+    CHECKS_FAILING_SINCE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn note_failed_check() -> bool {
+    let now = Instant::now();
+    now - *checks_failing_since().get_or_insert(now) > MAX_CHECK_OUTAGE
+}
 
 type HttpsClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
@@ -149,7 +163,7 @@ async fn send(
     o: &CallOpts<'_>,
 ) -> Result<(HeaderMap, Bytes), StackureError> {
     let base = required_base_url()?;
-    let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
     let secret = if o.bearer.is_empty() || o.with_secret {
         app_secret()?
     } else {
@@ -164,7 +178,7 @@ async fn send(
     let mut attempt = 0;
     loop {
         let has_retry = *method == Method::GET && attempt < MAX_RETRIES;
-        let now = tokio::time::Instant::now();
+        let now = Instant::now();
         let try_deadline = if has_retry {
             now + deadline.saturating_duration_since(now) / (MAX_RETRIES - attempt + 1)
         } else {
@@ -173,8 +187,7 @@ async fn send(
         let res =
             tokio::time::timeout_at(try_deadline, send_once(&client, method, &url, o, secret))
                 .await;
-        let retry = has_retry
-            && deadline.saturating_duration_since(tokio::time::Instant::now()) > RETRY_DELAY;
+        let retry = has_retry && deadline.saturating_duration_since(Instant::now()) > RETRY_DELAY;
         match res {
             Err(_) if !has_retry => {
                 renew_client(generation)?;
@@ -439,6 +452,7 @@ pub async fn validate_token(
         parts,
     )
     .await?;
+    *checks_failing_since() = None;
     Ok(out)
 }
 
@@ -655,8 +669,10 @@ pub(crate) async fn validate_mcp(url: &str, parts: &Parts) -> Result<McpSession,
     )
     .await?;
 
-    serde_json::from_value(data)
-        .map_err(|_| StackureError::Network("unexpected API response format".into()))
+    let session = serde_json::from_value(data)
+        .map_err(|_| StackureError::Network("unexpected API response format".into()))?;
+    *checks_failing_since() = None;
+    Ok(session)
 }
 
 #[derive(Default, serde::Deserialize)]
